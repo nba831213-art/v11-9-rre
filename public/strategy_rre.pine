@@ -1,0 +1,101 @@
+//@version=5
+strategy("V11.9-R.R.E. (Original Version, Cloud-Params Optional)", overlay=true,
+     initial_capital=100, pyramiding=0, process_orders_on_close=true)
+
+// === Optional: Cloud parameters (Vercel) ===
+// Replace <your-app> after deploy, e.g. https://v11-9-rre.vercel.app/api/params
+cloud_url = input.string("https://<your-app>.vercel.app/api/params", "Cloud Params URL", inline="cloud")
+use_cloud = input.bool(true, "Use Cloud Params", inline="cloud")
+
+// Default (original) parameters
+var float tp_def  = 0.70
+var float sl_def  = 0.15
+var float thr_def = 0.95
+
+float tp  = tp_def
+float sl  = sl_def
+float thr = thr_def
+
+if use_cloud
+    resp = request.http_get(cloud_url)
+    if not na(resp)
+        parsed = json.parse(resp)
+        tp  := float(json.get(parsed, "tp"))
+        sl  := float(json.get(parsed, "sl"))
+        thr := float(json.get(parsed, "conf"))
+
+// === Core indicators ===
+emaFast = ta.ema(close, 12)
+emaSlow = ta.ema(close, 26)
+rsiVal  = ta.rsi(close, 14)
+
+// Normalization
+norm(src, len) =>
+    mn = ta.lowest(src, len)
+    mx = ta.highest(src, len)
+    rng = mx - mn
+    rng == 0.0 ? 0.5 : math.max(0.0, math.min(1.0, (src - mn) / rng))
+
+// R.R.E. confidence (original: inverse of AL's confidence)
+conf = 1 - ((norm(close - emaSlow, 100) + norm(rsiVal, 100) + norm(volume, 100)) / 3.0)
+
+// One trade per day
+code = year * 1000 + dayofmonth
+var int last = na
+var bool canTrade = true
+if na(last) or code != last
+    last := code
+    canTrade := true
+
+// Reverse entries
+longCond  = conf > thr and emaFast < emaSlow
+shortCond = conf > thr and emaFast > emaSlow
+
+// Orders
+if canTrade and longCond
+    strategy.entry("LONG", strategy.long)
+    canTrade := false
+if canTrade and shortCond
+    strategy.entry("SHORT", strategy.short)
+    canTrade := false
+
+if strategy.position_size > 0
+    strategy.exit("XL", "LONG",
+        limit = strategy.position_avg_price * (1 + tp),
+        stop  = strategy.position_avg_price * (1 - sl))
+if strategy.position_size < 0
+    strategy.exit("XS", "SHORT",
+        limit = strategy.position_avg_price * (1 - tp),
+        stop  = strategy.position_avg_price * (1 + sl))
+
+// Visuals
+plot(conf, "Confidence", color=color.new(color.teal, 0))
+hline(thr, "Conf Threshold", color=color.new(color.orange, 50))
+plot(emaFast, "EMA12", color=color.orange)
+plot(emaSlow, "EMA26", color=color.blue)
+
+// Panel
+var table t = table.new(position.top_right, 1, 1)
+state = strategy.position_size > 0 ? "LONG" :
+     strategy.position_size < 0 ? "SHORT" :
+     canTrade ? "WAIT" : "DONE"
+bgColor = state == "LONG" ? color.new(color.lime, 0) :
+     state == "SHORT" ? color.new(color.red, 0) :
+     state == "WAIT" ? color.new(color.blue, 0) :
+     color.new(color.gray, 0)
+
+var float pnlPercent = na
+pnlPercent := na
+if strategy.position_size > 0
+    pnlPercent := (close - strategy.position_avg_price) / strategy.position_avg_price * 100
+else if strategy.position_size < 0
+    pnlPercent := (strategy.position_avg_price - close) / strategy.position_avg_price * 100
+pnlText = na(pnlPercent) ? "N/A" : str.tostring(pnlPercent, "#.##") + "%"
+
+txt = "Version:R.R.E (Original) | Conf:" + str.tostring(conf, "#.00") +
+      " | State:" + state +
+      " | Pos:" + str.tostring(strategy.position_size, "#") +
+      " | Entry:" + str.tostring(strategy.position_avg_price, "#.00") +
+      " | PnL:" + pnlText +
+      " | Cloud:" + (use_cloud ? "ON" : "OFF")
+table.cell(t, 0, 0, txt, text_color=color.white, text_size=size.small, bgcolor=bgColor)
